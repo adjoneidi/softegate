@@ -8,6 +8,8 @@
 #ifndef VPNGATE_H
 #define VPNGATE_H
 
+#include "Mayaqua/MayaType.h"
+
 #include "CedarType.h"
 
 // Command IDs (outside PenCore resource.h _APS_NEXT_COMMAND_VALUE 40111)
