@@ -59,12 +59,25 @@ jobs:
             ..
           if errorlevel 1 exit /b 1
 
-          cmake --build .
+          cmake --build . > build.log 2>&1
           if errorlevel 1 exit /b 1
 
+          type build.log
           mkdir installers
           vpnsetup /SFXMODE:vpnclient /SFXOUT:"installers\softether-vpnclient-splittunnel-%VERSION%.%BUILD_NUMBER%.x64.exe"
           if errorlevel 1 exit /b 1
+
+      - name: Report build errors
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path build/build.log) {
+            $errs = Get-Content build/build.log | Select-String -Pattern 'error:|error C|error LNK|FAILED:|fatal error' | Select-Object -First 30
+            foreach ($e in $errs) {
+              $msg = $e.Line.Replace('%','%25').Replace("`r",'').Replace("`n",'')
+              Write-Output "::error::$msg"
+            }
+          }
 
       - name: Upload Client Binaries
         uses: actions/upload-artifact@v4
