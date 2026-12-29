@@ -18,6 +18,7 @@
 #include "SMInner.h"
 #include "SplitTunnel.h"
 #include "UT.h"
+#include "VpnGate.h"
 #include "Win32Com.h"
 #include "WinUi.h"
 
@@ -4575,6 +4576,8 @@ void CmShowTrayMenu(HWND hWnd)
 		MsAppendMenu(h, MF_ENABLED | MF_STRING, CMD_TRAFFIC, _UU("CM_TRAY_MENU_TRAFFIC"));
 		// Split Tunneling (IP/CIDR, Domain, GeoIP bypass/include rules)
 		MsAppendMenu(h, MF_ENABLED | MF_STRING, CMD_SPLIT_TUNNEL, L"Split Tunneling (Bypass)...");
+		// VPN Gate Public VPN Relay Servers browser
+		MsAppendMenu(h, MF_ENABLED | MF_STRING, CMD_VPNGATE_LIST, L"VPN Gate Public Relay Servers...");
 	}
 
 	if (easy == false)
@@ -5038,6 +5041,9 @@ void CmMainWindowOnCommand(HWND hWnd, WPARAM wParam, LPARAM lParam)
 {
 	CmMainWindowOnCommandEx(hWnd, wParam, lParam, false);
 }
+static bool CmConnectToVpnGateServer(void *parent_hwnd, const char *host, UINT port,
+	const char *country_short, const char *ip);
+
 void CmMainWindowOnCommandEx(HWND hWnd, WPARAM wParam, LPARAM lParam, bool easy)
 {
 	wchar_t *tmp;
@@ -5660,6 +5666,13 @@ void CmMainWindowOnCommandEx(HWND hWnd, WPARAM wParam, LPARAM lParam, bool easy)
 			SplitTunnelShowDialog(hWnd);
 		}
 		break;
+	case CMD_VPNGATE_LIST:
+		// VPN Gate Public VPN Relay Servers browser & connector
+		if (IsEnable(hWnd, 0))
+		{
+			VpnGateShowDialog(hWnd, CmConnectToVpnGateServer, SplitTunnelShowDialog);
+		}
+		break;
 	case CMD_CM_SETTING:
 		// Operation mode setting
 		if (IsEnable(hWnd, 0))
@@ -5675,6 +5688,113 @@ void CmMainWindowOnCommandEx(HWND hWnd, WPARAM wParam, LPARAM lParam, bool easy)
 		ShowWindowsNetworkConnectionDialog();
 		break;
 	}
+}
+
+// Create or update a VPN Gate SSL-VPN account and connect immediately
+static bool CmConnectToVpnGateServer(void *parent_hwnd, const char *host, UINT port,
+	const char *country_short, const char *ip)
+{
+	HWND hWnd = (HWND)parent_hwnd;
+	RPC_CLIENT_ENUM_VLAN ev;
+	RPC_CLIENT_ENUM_ACCOUNT ea;
+	RPC_CLIENT_CREATE_ACCOUNT ca;
+	char dev_name[MAX_DEVICE_NAME_LEN + 1];
+	wchar_t acct_name[MAX_ACCOUNT_NAME_LEN + 1];
+	bool exists = false;
+	UINT i;
+	bool ok;
+
+	if (cm == NULL || cm->Client == NULL || host == NULL || host[0] == '\0')
+	{
+		return false;
+	}
+
+	// Pick first virtual LAN adapter, creating "VPN" if none exists
+	ClearStr(dev_name, sizeof(dev_name));
+	Zero(&ev, sizeof(ev));
+	if (CALL(hWnd, CcEnumVLan(cm->Client, &ev)))
+	{
+		if (ev.NumItem > 0 && ev.Items[0] != NULL)
+		{
+			StrCpy(dev_name, sizeof(dev_name), ev.Items[0]->DeviceName);
+		}
+		CiFreeClientEnumVLan(&ev);
+	}
+	if (dev_name[0] == '\0')
+	{
+		RPC_CLIENT_CREATE_VLAN cv;
+		Zero(&cv, sizeof(cv));
+		StrCpy(cv.DeviceName, sizeof(cv.DeviceName), "VPN");
+		if (CALL(hWnd, CcCreateVLan(cm->Client, &cv)))
+		{
+			StrCpy(dev_name, sizeof(dev_name), "VPN");
+		}
+		else
+		{
+			return false;
+		}
+	}
+
+	if (country_short != NULL && country_short[0] != '\0')
+	{
+		UniFormat(acct_name, sizeof(acct_name), L"VPNGate-%S-%S", country_short, (ip && ip[0]) ? ip : host);
+	}
+	else
+	{
+		UniFormat(acct_name, sizeof(acct_name), L"VPNGate-%S", (ip && ip[0]) ? ip : host);
+	}
+
+	Zero(&ea, sizeof(ea));
+	if (CcEnumAccount(cm->Client, &ea) == ERR_NO_ERROR)
+	{
+		for (i = 0; i < ea.NumItem; i++)
+		{
+			if (ea.Items[i] != NULL && UniStrCmpi(ea.Items[i]->AccountName, acct_name) == 0)
+			{
+				exists = true;
+				break;
+			}
+		}
+		CiFreeClientEnumAccount(&ea);
+	}
+
+	Zero(&ca, sizeof(ca));
+	ca.ClientOption = ZeroMalloc(sizeof(CLIENT_OPTION));
+	UniStrCpy(ca.ClientOption->AccountName, sizeof(ca.ClientOption->AccountName), acct_name);
+	StrCpy(ca.ClientOption->Hostname, sizeof(ca.ClientOption->Hostname), (char *)host);
+	ca.ClientOption->Port = (port > 0 && port <= 65535) ? port : 443;
+	StrCpy(ca.ClientOption->HubName, sizeof(ca.ClientOption->HubName), "VPNGATE");
+	StrCpy(ca.ClientOption->DeviceName, sizeof(ca.ClientOption->DeviceName), dev_name);
+	ca.ClientOption->NumRetry = 0;
+	ca.ClientOption->RetryInterval = 15;
+	ca.ClientOption->MaxConnection = 1;
+	ca.ClientOption->UseEncrypt = true;
+	ca.ClientOption->UseCompress = false;
+	ca.ClientOption->HalfConnection = false;
+	ca.ClientOption->NoRoutingTracking = false;
+
+	ca.ClientAuth = ZeroMalloc(sizeof(CLIENT_AUTH));
+	ca.ClientAuth->AuthType = CLIENT_AUTHTYPE_ANONYMOUS;
+	StrCpy(ca.ClientAuth->Username, sizeof(ca.ClientAuth->Username), "vpn");
+
+	if (exists)
+	{
+		ok = CALL(hWnd, CcSetAccount(cm->Client, &ca));
+	}
+	else
+	{
+		ok = CALL(hWnd, CcCreateAccount(cm->Client, &ca));
+	}
+	CiFreeClientCreateAccount(&ca);
+
+	if (!ok)
+	{
+		return false;
+	}
+
+	CmRefresh(hWnd);
+	CmConnect(hWnd, acct_name);
+	return true;
 }
 
 // Option dialog
@@ -10120,6 +10240,7 @@ bool CmIsEnabled(HWND hWnd, UINT id)
 	case CMD_TRAYICON:
 	case CMD_TRAFFIC:
 	case CMD_SPLIT_TUNNEL:
+	case CMD_VPNGATE_LIST:
 	case CMD_NETIF:
 		return (cm->server_name == NULL);
 	case CMD_CM_SETTING:
@@ -11222,6 +11343,7 @@ void CmMainWindowOnInit(HWND hWnd)
 
 	InitMenuInternational(GetMenu(hWnd), "CM_MENU");
 	SplitTunnelInstallMainMenu(GetMenu(hWnd));
+	VpnGateInstallMainMenu(GetMenu(hWnd));
 
 	cm->HideStatusBar = MsRegReadInt(REG_CURRENT_USER, CM_REG_KEY, "HideStatusBar");
 	cm->HideTrayIcon = MsRegReadInt(REG_CURRENT_USER, CM_REG_KEY, "HideTrayIcon");
