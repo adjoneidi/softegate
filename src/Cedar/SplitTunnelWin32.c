@@ -23,12 +23,11 @@
 #include "Mayaqua/Str.h"
 #include "Mayaqua/Tick64.h"
 
+#include <iphlpapi.h>
+#include <WS2tcpip.h>
 #include <urlmon.h>
 #include <shellapi.h>
 #include <commdlg.h>
-#include <ws2tcpip.h>
-#include <iphlpapi.h>
-#include <netioapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
